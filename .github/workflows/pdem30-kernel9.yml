@@ -21,7 +21,7 @@ permissions:
 
 env:
   PDEM30_CLANG_DIR: /home/debian/ai/chat-on-steroids/research/droidspaces/toolchains/clang-r399163b/bin
-  PDEM30_OUT_DIR: ${{ runner.temp }}/pdem30-kernel9-out
+  PDEM30_OUT_DIR: ${{ github.workspace }}/.ci-out-kernel9
   PDEM30_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts-kernel9
   PDEM30_BASE_BOOT_IMAGE: ${{ vars.PDEM30_BASE_BOOT_IMAGE }}
   PDEM30_MODULE_SIGNING_KEY: ${{ secrets.PDEM30_MODULE_SIGNING_KEY }}
