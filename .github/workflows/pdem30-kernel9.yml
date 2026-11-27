@@ -20,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  PDEM30_CLANG_DIR: /opt/android-clang-r399163b/bin
+  PDEM30_CLANG_DIR: /home/debian/ai/chat-on-steroids/research/droidspaces/toolchains/clang-r399163b/bin
   PDEM30_OUT_DIR: ${{ runner.temp }}/pdem30-kernel9-out
   PDEM30_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts-kernel9
   PDEM30_BASE_BOOT_IMAGE: ${{ vars.PDEM30_BASE_BOOT_IMAGE }}
@@ -29,8 +29,8 @@ env:
 
 jobs:
   build:
-    # Requires a self-hosted Linux x86_64 runner with the exact Android Clang r399163b
-    # toolchain at /opt/android-clang-r399163b and aarch64 GNU binutils installed.
+    # Requires a self-hosted Linux x86_64 runner on the build host with the exact
+    # Android Clang r399163b toolchain at the configured path and aarch64 GNU binutils.
     runs-on: [self-hosted, linux, x64, pdem30-kernel9]
     steps:
       - name: Checkout source
