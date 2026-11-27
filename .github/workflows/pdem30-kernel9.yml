@@ -31,7 +31,8 @@ jobs:
   build:
     # Requires a self-hosted Linux x86_64 runner on the build host with the exact
     # Android Clang r399163b toolchain at the configured path and aarch64 GNU binutils.
-    runs-on: [self-hosted, linux, x64, pdem30-kernel9]
+    # Match the labels assigned during the user's successful default runner registration.
+    runs-on: [self-hosted, linux, x64]
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
