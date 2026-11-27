@@ -43,6 +43,7 @@ jobs:
           grep -q '11.0.5' clang-version.txt
           command -v aarch64-linux-gnu-gcc
           command -v fastboot || true
+          command -v adb || true
       - name: Build kernel and modules
         shell: bash
         run: ./scripts/pdem30/build-kernel9.sh
@@ -61,7 +62,30 @@ jobs:
           IMG="$PDEM30_ARTIFACTS_DIR/kernel/boot-pdem30-kernel9-ramonly.img"
           test -f "$IMG"
           fastboot -s "$FASTBOOT_SERIAL" devices | grep -q "$FASTBOOT_SERIAL"
+          command -v fastboot
+          command -v adb
           fastboot -s "$FASTBOOT_SERIAL" boot "$IMG"
+      - name: Wait for Android and capture read-only runtime state
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.ramonly_boot }}
+        shell: bash
+        env:
+          ADB_SERIAL: ${{ inputs.fastboot_serial }}
+        run: |
+          set -euo pipefail
+          RUNTIME="$PDEM30_ARTIFACTS_DIR/runtime"
+          mkdir -p "$RUNTIME"
+          adb -s "$ADB_SERIAL" wait-for-device
+          BOOTED=0
+          for attempt in $(seq 1 60); do
+            state="$(adb -s "$ADB_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')"
+            if [[ "$state" == "1" ]]; then BOOTED=1; break; fi
+            sleep 5
+          done
+          [[ "$BOOTED" == "1" ]] || { echo 'Android did not reach sys.boot_completed=1'; exit 8; }
+          adb -s "$ADB_SERIAL" shell 'uname -a; cat /proc/version; getprop sys.boot_completed' > "$RUNTIME/boot-identity.txt"
+          adb -s "$ADB_SERIAL" shell 'dumpsys wifi; ip addr show wlan0; ps -A | grep -E "audioserver|adsprpcd|wificond"' > "$RUNTIME/wifi-audio-process-state.txt" 2>&1 || true
+          adb -s "$ADB_SERIAL" logcat -b all -d > "$RUNTIME/logcat.txt"
+          adb -s "$ADB_SERIAL" shell dmesg > "$RUNTIME/dmesg.txt" 2>&1 || true
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
