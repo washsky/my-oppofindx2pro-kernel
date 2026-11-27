@@ -44,13 +44,15 @@ committed. Configure a Linux x86_64 runner with:
 - for optional hardware boot: Android platform-tools and a USB-connected, unlocked PDEM30
 
 For optional RAM-only testing, set repository variable `PDEM30_BASE_BOOT_IMAGE`
-to a runner-local stock boot image path, add secret `PDEM30_MODULE_SIGNING_KEY` with the
+to the runner-local known-good #9 boot image (the already-tested ramdisk/DTB base, SHA-256
+`6157fbc607e3ff645c5685b753b51aaf5003ca9da0779761f3a02f7be45d3ece`), add secret `PDEM30_MODULE_SIGNING_KEY` with the
 matching #9 module-signing private key, and manually dispatch the workflow with
 `ramonly_boot=true` and the fastboot serial. The job uses only `fastboot boot`;
 it contains no `fastboot flash`, `erase`, or partition-update command. The default
 is `ramonly_boot=false`.
 
-The base boot image is intentionally not committed: it is a device/OEM binary.
+The base boot image is intentionally not committed: it is a device/OEM binary. The build script
+checks its SHA-256 before repacking so a different ramdisk/DTB cannot be substituted silently.
 
 ## Scope and limitations
 

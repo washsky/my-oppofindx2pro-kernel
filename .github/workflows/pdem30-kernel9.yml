@@ -55,7 +55,7 @@ jobs:
         run: |
           set -euo pipefail
           test -n "$FASTBOOT_SERIAL" || { echo 'fastboot_serial input is required'; exit 2; }
-          test -n "$BASE_BOOT_IMAGE" || { echo 'Set repository variable PDEM30_BASE_BOOT_IMAGE to the runner-local stock boot image path'; exit 2; }
+          test -n "$BASE_BOOT_IMAGE" || { echo 'Set repository variable PDEM30_BASE_BOOT_IMAGE to the runner-local known-good #9 boot image path'; exit 2; }
           test -n "$PDEM30_MODULE_SIGNING_KEY" || { echo 'Set Actions secret PDEM30_MODULE_SIGNING_KEY to the #9 module signing private key; refusing a hardware boot with mismatched module signatures'; exit 2; }
           test -f "$BASE_BOOT_IMAGE"
           IMG="$PDEM30_ARTIFACTS_DIR/kernel/boot-pdem30-kernel9-ramonly.img"

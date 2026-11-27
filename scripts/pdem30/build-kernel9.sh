@@ -8,6 +8,7 @@ CLANG_DIR="${PDEM30_CLANG_DIR:-}"
 JOBS="${PDEM30_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 EXPECTED_CONFIG_SHA256="33eeafc613390faa81fd22d1e2504a0bcdfad162b648c79a44de9ebe21309efe"
 EXPECTED_MODULE_SIGNING_PUBKEY_SHA256="9b623063208a7f8cf7a187078d924622048f82a3c4f030617ec7dc3fc5910d9d"
+EXPECTED_BASE_BOOT_SHA256="6157fbc607e3ff645c5685b753b51aaf5003ca9da0779761f3a02f7be45d3ece"
 
 if [[ -z "$CLANG_DIR" || ! -x "$CLANG_DIR/clang" ]]; then
   echo "Set PDEM30_CLANG_DIR to the Android Clang r399163b bin directory" >&2
@@ -72,6 +73,8 @@ cp "$SRC/KERNEL9-SOURCE-MANIFEST.md" "$ARTIFACTS/kernel/"
 
 if [[ -n "${PDEM30_BASE_BOOT_IMAGE:-}" ]]; then
   [[ -f "$PDEM30_BASE_BOOT_IMAGE" ]] || { echo "Base boot image not found" >&2; exit 4; }
+  ACTUAL_BASE_BOOT_SHA256="$(sha256sum "$PDEM30_BASE_BOOT_IMAGE" | awk '{print $1}')"
+  [[ "$ACTUAL_BASE_BOOT_SHA256" == "$EXPECTED_BASE_BOOT_SHA256" ]] || { echo "Base boot image is not the known-good #9 ramdisk/DTB base" >&2; exit 7; }
   python3 "$SRC/scripts/pdem30/pack_ramonly_boot.py" \
     "$PDEM30_BASE_BOOT_IMAGE" "$ARTIFACTS/kernel/Image.gz-dtb" \
     "$ARTIFACTS/kernel/boot-pdem30-kernel9-ramonly.img"
