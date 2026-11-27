@@ -15,7 +15,11 @@
 ### ------------------------------------------------------------------------------
 ##################################################################################
 
+ifeq ($(PDEM30_BUILD),1)
+-include $(dir $(abspath $(lastword $(MAKEFILE_LIST))))configs/pdem30-oplus-native-features.mk
+else
 -include ../../out/oplus_native_features.mk
+endif
 
 ###ifdef OPLUS_ARCH_INJECT
 OPLUS_CONNECTIVITY_NATIVE_FEATURE_SET :=
