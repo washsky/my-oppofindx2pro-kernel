@@ -1,0 +1,71 @@
+name: PDEM30 kernel #9 reproducible build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ramonly_boot:
+        description: 'After build, RAM-only boot with fastboot boot (never flashes a partition)'
+        required: true
+        type: boolean
+        default: false
+      fastboot_serial:
+        description: 'Fastboot device serial; required only when RAM-only boot is enabled'
+        required: false
+        type: string
+  push:
+    branches:
+      - kernel9-release
+
+permissions:
+  contents: read
+
+env:
+  PDEM30_CLANG_DIR: /opt/android-clang-r399163b/bin
+  PDEM30_OUT_DIR: ${{ runner.temp }}/pdem30-kernel9-out
+  PDEM30_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts-kernel9
+  PDEM30_BASE_BOOT_IMAGE: ${{ vars.PDEM30_BASE_BOOT_IMAGE }}
+  PDEM30_MODULE_SIGNING_KEY: ${{ secrets.PDEM30_MODULE_SIGNING_KEY }}
+  PDEM30_JOBS: '8'
+
+jobs:
+  build:
+    # Requires a self-hosted Linux x86_64 runner with the exact Android Clang r399163b
+    # toolchain at /opt/android-clang-r399163b and aarch64 GNU binutils installed.
+    runs-on: [self-hosted, linux, x64, pdem30-kernel9]
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$PDEM30_CLANG_DIR/clang" --version | tee clang-version.txt
+          grep -q '11.0.5' clang-version.txt
+          command -v aarch64-linux-gnu-gcc
+          command -v fastboot || true
+      - name: Build kernel and modules
+        shell: bash
+        run: ./scripts/pdem30/build-kernel9.sh
+      - name: RAM-only boot (opt-in; no partition writes)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.ramonly_boot }}
+        shell: bash
+        env:
+          FASTBOOT_SERIAL: ${{ inputs.fastboot_serial }}
+          BASE_BOOT_IMAGE: ${{ vars.PDEM30_BASE_BOOT_IMAGE }}
+        run: |
+          set -euo pipefail
+          test -n "$FASTBOOT_SERIAL" || { echo 'fastboot_serial input is required'; exit 2; }
+          test -n "$BASE_BOOT_IMAGE" || { echo 'Set repository variable PDEM30_BASE_BOOT_IMAGE to the runner-local stock boot image path'; exit 2; }
+          test -n "$PDEM30_MODULE_SIGNING_KEY" || { echo 'Set Actions secret PDEM30_MODULE_SIGNING_KEY to the #9 module signing private key; refusing a hardware boot with mismatched module signatures'; exit 2; }
+          test -f "$BASE_BOOT_IMAGE"
+          IMG="$PDEM30_ARTIFACTS_DIR/kernel/boot-pdem30-kernel9-ramonly.img"
+          test -f "$IMG"
+          fastboot -s "$FASTBOOT_SERIAL" devices | grep -q "$FASTBOOT_SERIAL"
+          fastboot -s "$FASTBOOT_SERIAL" boot "$IMG"
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdem30-kernel9-${{ github.sha }}
+          path: artifacts-kernel9/
+          if-no-files-found: error
+          retention-days: 30
