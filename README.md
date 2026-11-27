@@ -29,8 +29,9 @@ The checked-in configuration is `configs/pdem30-kernel9.config`. The build pins
 Android Clang toolchain. Hardware boot is opt-in and uses only `fastboot boot`.
 To reuse the already-installed #9 Magisk module bundle, Actions secret
 `PDEM30_MODULE_SIGNING_KEY` must contain the exact existing #9 module-signing key;
-never commit that key. A runner-local base boot image is supplied through repository
-variable `PDEM30_BASE_BOOT_IMAGE`.
+never commit that key. Supply the runner-local known-good #9 boot image (the tested
+ramdisk/DTB base, SHA-256 `6157fbc607e3ff645c5685b753b51aaf5003ca9da0779761f3a02f7be45d3ece`)
+through repository variable `PDEM30_BASE_BOOT_IMAGE`.
 
 ## Status
 
