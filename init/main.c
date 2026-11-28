@@ -93,6 +93,12 @@
 #include <linux/jump_label.h>
 #include <linux/mem_encrypt.h>
 
+#ifdef CONFIG_OPLUS_FEATURE_PROJECTINFO
+extern void __init oplus_normalize_external_charger_boot(char *boot_cmdline,
+							 char *saved_cmdline,
+							 char *init_cmdline);
+#endif
+
 #include <asm/io.h>
 #include <asm/bugs.h>
 #include <asm/setup.h>
@@ -584,6 +590,11 @@ asmlinkage __visible void __init start_kernel(void)
 	setup_arch(&command_line);
 	mm_init_cpumask(&init_mm);
 	setup_command_line(command_line);
+#ifdef CONFIG_OPLUS_FEATURE_PROJECTINFO
+	oplus_normalize_external_charger_boot(boot_command_line,
+					      saved_command_line,
+					      static_command_line);
+#endif
 	setup_nr_cpu_ids();
 	setup_per_cpu_areas();
 	smp_prepare_boot_cpu();	/* arch-specific boot-cpu hooks */

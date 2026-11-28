@@ -561,6 +561,32 @@ static ssize_t debounce_us_store(struct device *dev,
 }
 static DEVICE_ATTR_RW(debounce_us);
 
+/* Read-only snapshot of this PMIC's power-on trigger enable register. */
+static ssize_t trigger_en_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	struct qpnp_pon *pon = dev_get_drvdata(dev);
+	unsigned int val;
+	int rc;
+
+	rc = qpnp_pon_read(pon, QPNP_PON_TRIGGER_EN(pon), &val);
+	if (rc < 0)
+		return rc;
+
+	return scnprintf(buf, PAGE_SIZE,
+		"addr=0x%04x raw=0x%02x smpl=%u rtc=%u dc_chg=%u "
+		"usb_chg=%u pon1=%u cblpwr_n=%u kpdpwr_n=%u\n",
+		QPNP_PON_TRIGGER_EN(pon), val,
+		!!(val & BIT(PON_SMPL)),
+		!!(val & BIT(PON_RTC)),
+		!!(val & BIT(PON_DC_CHG)),
+		!!(val & BIT(PON_USB_CHG)),
+		!!(val & BIT(PON_PON1)),
+		!!(val & BIT(PON_CBLPWR_N)),
+		!!(val & BIT(PON_KPDPWR_N)));
+}
+static DEVICE_ATTR_RO(trigger_en);
+
 static int qpnp_pon_reset_config(struct qpnp_pon *pon,
 				 enum pon_power_off_type type)
 {
@@ -716,6 +742,9 @@ int qpnp_pon_system_pwr_off(enum pon_power_off_type type)
 	struct power_supply *batt_psy;
 	union power_supply_propval val;
 	unsigned long flags;
+	u8 chg_trigger_mask = BIT(PON_DC_CHG) | BIT(PON_USB_CHG);
+	unsigned int trigger_before, trigger_after;
+	int pon_rc;
 	int rc;
 
 	if (!sys_reset_dev)
@@ -726,6 +755,46 @@ int qpnp_pon_system_pwr_off(enum pon_power_off_type type)
 		dev_err(sys_reset_dev->dev, "Error configuring main PON, rc=%d\n",
 			rc);
 		return rc;
+	}
+
+	/* Keep USB/DC insertion as a power-on source after a full shutdown. */
+	if (type == PON_POWER_OFF_SHUTDOWN) {
+		pon_rc = qpnp_pon_read(sys_reset_dev,
+				QPNP_PON_TRIGGER_EN(sys_reset_dev),
+				&trigger_before);
+		if (pon_rc) {
+			dev_err(sys_reset_dev->dev,
+				"Error reading USB/DC PON triggers before shutdown, rc=%d\n",
+				pon_rc);
+		} else {
+			pon_rc = qpnp_pon_masked_write(sys_reset_dev,
+					QPNP_PON_TRIGGER_EN(sys_reset_dev),
+					chg_trigger_mask, chg_trigger_mask);
+			if (pon_rc) {
+				dev_err(sys_reset_dev->dev,
+					"Error enabling USB/DC power-on triggers, rc=%d\n",
+					pon_rc);
+			} else {
+				pon_rc = qpnp_pon_read(sys_reset_dev,
+						QPNP_PON_TRIGGER_EN(sys_reset_dev),
+						&trigger_after);
+				if (pon_rc) {
+					dev_err(sys_reset_dev->dev,
+						"Error reading USB/DC PON triggers after shutdown config, rc=%d\n",
+						pon_rc);
+				} else {
+					dev_info(sys_reset_dev->dev,
+						"Shutdown PON trigger register: before=0x%02x after=0x%02x dc_chg=%u usb_chg=%u\n",
+						trigger_before, trigger_after,
+						!!(trigger_after & BIT(PON_DC_CHG)),
+						!!(trigger_after & BIT(PON_USB_CHG)));
+				}
+			}
+		}
+		if (pon_rc)
+			dev_err(sys_reset_dev->dev,
+				"USB/DC PON trigger configuration incomplete, rc=%d\n",
+				pon_rc);
 	}
 
 	/*
@@ -2555,6 +2624,13 @@ static int qpnp_pon_probe(struct platform_device *pdev)
 		return rc;
 	}
 
+	rc = device_create_file(dev, &dev_attr_trigger_en);
+	if (rc) {
+		dev_err(dev, "sysfs trigger_en file creation failed, rc=%d\n",
+			rc);
+		device_remove_file(dev, &dev_attr_debounce_us);
+		return rc;
+	}
 	if (sys_reset)
 		sys_reset_dev = pon;
 	if (modem_reset)
@@ -2578,6 +2654,7 @@ static int qpnp_pon_remove(struct platform_device *pdev)
 	unsigned long flags;
 
 	device_remove_file(&pdev->dev, &dev_attr_debounce_us);
+	device_remove_file(&pdev->dev, &dev_attr_trigger_en);
 
 	cancel_delayed_work_sync(&pon->bark_work);
 
