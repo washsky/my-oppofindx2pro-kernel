@@ -3,8 +3,10 @@
  * Copyright (C) 2018-2020 Oplus. All rights reserved.
  */
 #include <linux/kernel.h>
+#include <linux/init.h>
 #include <linux/module.h>
 #include <linux/delay.h>
+#include <linux/string.h>
 #include <linux/soc/qcom/smem.h>
 #include <linux/uaccess.h>
 #include <linux/sysfs.h>
@@ -12,6 +14,83 @@
 #include <soc/oplus/system/boot_mode.h>
 
 #define MAX_CMD_LENGTH 32
+
+#define OPLUS_ANDROIDBOOT_MODE "androidboot.mode="
+#define OPLUS_ANDROIDBOOT_STARTUPMODE "androidboot.startupmode="
+
+/*
+ * A charger insertion can boot the SoC into the minimal charger environment.
+ * When the PMIC/boot chain identifies an external DC/USB source, expose a
+ * normal boot mode to both the in-kernel OPLUS mode parser and Android init.
+ * Other charger-mode boots are left untouched.
+ */
+static bool oplus_external_charger_start(const char *cmdline)
+{
+	const char *p = cmdline;
+
+	while ((p = strstr(p, OPLUS_ANDROIDBOOT_STARTUPMODE))) {
+		const char *value = p + strlen(OPLUS_ANDROIDBOOT_STARTUPMODE);
+
+		if ((p == cmdline || p[-1] == ' ') &&
+		    ((!strncmp(value, "dc_charger", 10) &&
+		      (value[10] == ' ' || value[10] == '\0')) ||
+		     (!strncmp(value, "usb_charger", 11) &&
+		      (value[11] == ' ' || value[11] == '\0'))))
+			return true;
+		p = value;
+	}
+
+	return false;
+}
+
+static unsigned int oplus_normalize_charger_mode(char *cmdline)
+{
+	char *p = cmdline;
+	unsigned int count = 0;
+
+	while ((p = strstr(p, OPLUS_ANDROIDBOOT_MODE "charger"))) {
+		char *value = p + strlen(OPLUS_ANDROIDBOOT_MODE);
+
+		if ((p == cmdline || p[-1] == ' ') &&
+		    (value[7] == ' ' || value[7] == '\0')) {
+			/* "normal" is one byte shorter than "charger". */
+			memmove(value + 6, value + 7, strlen(value + 7) + 1);
+			memcpy(value, "normal", 6);
+			count++;
+			p = value + 6;
+		} else {
+			p = value + 7;
+		}
+	}
+
+	return count;
+}
+
+void __init oplus_normalize_external_charger_boot(char *boot_cmdline,
+							 char *saved_cmdline,
+							 char *init_cmdline)
+{
+	unsigned int kernel_count, userspace_count = 0, init_count = 0;
+
+	if (!boot_cmdline || !strstr(boot_cmdline, OPLUS_ANDROIDBOOT_MODE "charger") ||
+	    !oplus_external_charger_start(boot_cmdline))
+		return;
+
+	/* boot_command_line feeds OPLUS kernel mode consumers. */
+	kernel_count = oplus_normalize_charger_mode(boot_cmdline);
+
+	/* saved_command_line is what Android init later reads via /proc/cmdline. */
+	if (saved_cmdline)
+		userspace_count = oplus_normalize_charger_mode(saved_cmdline);
+
+	/* static_command_line also feeds the kernel's init environment parser. */
+	if (init_cmdline)
+		init_count = oplus_normalize_charger_mode(init_cmdline);
+
+	if (kernel_count || userspace_count || init_count)
+		pr_notice("OPLUS external charger auto-boot: charger mode normalized to normal (kernel=%u proc=%u init-env=%u)\n",
+			  kernel_count, userspace_count, init_count);
+}
 
 static struct kobject *systeminfo_kobj;
 static int ftm_mode = MSM_BOOT_MODE__NORMAL;

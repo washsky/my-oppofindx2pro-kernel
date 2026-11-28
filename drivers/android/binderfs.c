@@ -417,6 +417,7 @@ static int binderfs_binder_ctl_create(struct super_block *sb)
 	if (!device)
 		return -ENOMEM;
 
+	refcount_set(&device->ref, 1);
 	/* If we have already created a binder-control node, return. */
 	if (info->control_dentry) {
 		ret = 0;
