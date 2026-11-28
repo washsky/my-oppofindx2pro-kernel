@@ -1,0 +1,52 @@
+PDEM30 #9 BinderFS shutdown panic evidence
+Date: 2026-11-28
+Trigger: `adb reboot bootloader` (requested from Android userspace)
+Result: shutdown did not reach bootloader; kernel panicked while unmounting BinderFS.
+
+Pstore (`/sys/fs/pstore/dmesg-ramoops-0`) identifies:
+
+  Kernel panic - not syncing: refcount_t: underflow; use-after-free.
+  function caused panic: refcount_dec_checked
+  CPU: 1 PID: 13040 Comm: Keyboard
+  Kernel: 4.19.157-perf+ #9
+
+Relevant call trace, in order:
+
+  panic
+  refcount_dec_checked
+  binderfs_evict_inode
+  evict
+  iput
+  dentry_unlink_inode
+  __dentry_kill
+  shrink_dentry_list
+  shrink_dcache_for_umount
+  generic_shutdown_super
+  kill_litter_super
+  binderfs_kill_super
+  deactivate_locked_super
+  deactivate_super
+  cleanup_mnt
+  __cleanup_mnt
+  task_work_run
+  do_exit
+  do_group_exit
+  get_signal
+  do_notify_resume
+  work_pending
+
+Interpretation:
+
+- This is a direct BinderFS inode-eviction refcount underflow, not a speculative association based only on the panic string.
+- In this source tree, `binderfs_evict_inode()` decrements `device->ref` for character inodes carrying `i_private`.
+- `binderfs_binder_device_create()` initializes the owning reference with `refcount_set(&device->ref, 1)`.
+- `binderfs_binder_ctl_create()` allocates its `struct binder_device` with `kzalloc()` and attaches it to the binder-control inode but did not initialize the refcount. The one-line fix in this branch adds that missing initialization immediately after successful allocation.
+- The shutdown call trace reaches `binderfs_kill_super()` and `binderfs_evict_inode()`, matching the defective binder-control lifetime path. The crash prevented `adb reboot bootloader` from reaching fastboot.
+
+Raw pstore capture is preserved outside this source repository at:
+`research/droidspaces/pdem30-power-on-evidence-20261128/reboot-panic-20261128/dmesg-ramoops-0.bin`
+
+Raw pstore SHA-256:
+`f9f8fa1ad77a06a2c48e412f92e587b54266fefcfc49d99d2782710daf8a92b9`
+
+The raw ramoops text contains console encoding corruption, but the panic reason and relevant call-trace symbol names are readable and were independently extracted. This capture is from the installed #9 kernel; the #11 fix has not yet been booted on hardware.
