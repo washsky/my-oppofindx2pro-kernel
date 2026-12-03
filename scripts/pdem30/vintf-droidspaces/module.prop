@@ -1,0 +1,6 @@
+id=pdem30_droidspaces_vintf
+name=PDEM30 Droidspaces VINTF policy adaptation
+version=1.0
+versionCode=1
+author=PDEM30 kernel project
+description=Requires the audited PDEM30 kernel11 config. Systemless adaptation of two FCM5 kernel requirements for SYSVIPC and IPv6 NAT; other checks remain intact.
