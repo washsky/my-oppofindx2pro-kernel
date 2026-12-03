@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Experimental #11 VINTF config fix with SCM stamp; never flashes a device.
+# Experimental #11 VINTF config fix; keep the existing module-loader interface.
 set -euo pipefail
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 : "${PDEM30_OUT_DIR:?Set a separate output directory}"
@@ -15,9 +15,9 @@ test -z "$(git -C "$SRC" status --porcelain --untracked-files=no)" || { echo 'Co
 export PATH="$PDEM30_CLANG_DIR:$PATH"
 export ARCH=arm64 LLVM=1 LLVM_IAS=0 CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu-
 export OPLUS_FEATURE_SECURE_KEVENTUPLOAD=yes PDEM30_BUILD=1
-export KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=pdem30-kernel11-scm KBUILD_BUILD_VERSION=12
-export LOCALVERSION="+-g${REV:0:12}"
-export KBUILD_BUILD_TIMESTAMP="$(git -C "$SRC" show -s --format=%cD HEAD)"
+export KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=pdem30-kernel11-vintf KBUILD_BUILD_VERSION=11
+export LOCALVERSION=+
+export KBUILD_BUILD_TIMESTAMP="Sat Nov 28 23:30:00 CST 2026"
 mkdir -p "$ARTIFACTS"
 cp "$SRC/configs/pdem30-kernel11-vintf.config" "$OUT/.config"
 make -C "$SRC" O="$OUT" CC=clang HOSTCC=clang PDEM30_BUILD=1 olddefconfig
