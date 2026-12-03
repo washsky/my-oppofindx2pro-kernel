@@ -1141,7 +1141,7 @@ struct task_struct {
 
 	struct nameidata		*nameidata;
 
-#ifdef CONFIG_SYSVIPC
+#if defined(CONFIG_SYSVIPC) || defined(CONFIG_PDEM30_SYSVIPC_ABI)
 	struct sysv_sem			sysvsem;
 	struct sysv_shm			sysvshm;
 #endif

@@ -266,6 +266,15 @@ config SWAP
 	  used to provide more virtual memory than the actual RAM present
 	  in your computer.  If unsure say Y.
 
+config PDEM30_SYSVIPC_ABI
+	bool "Preserve PDEM30 legacy System V IPC task layout"
+	depends on ARM64
+	help
+	  Retain the task_struct IPC fields and their original types for the
+	  existing PDEM30 #9/#11 external modules when SYSVIPC is disabled.
+	  This reserves the actual memory layout, not just symbol CRCs, and
+	  does not enable System V IPC system calls.
+
 config SYSVIPC
 	bool "System V IPC"
 	---help---

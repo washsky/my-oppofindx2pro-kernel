@@ -7,20 +7,21 @@
 struct task_struct;
 struct sem_undo_list;
 
-#ifdef CONFIG_SYSVIPC
-
+#if defined(CONFIG_SYSVIPC) || defined(CONFIG_PDEM30_SYSVIPC_ABI)
 struct sysv_sem {
 	struct sem_undo_list *undo_list;
 };
+#else
+struct sysv_sem {
+	/* empty */
+};
+#endif
 
+#ifdef CONFIG_SYSVIPC
 extern int copy_semundo(unsigned long clone_flags, struct task_struct *tsk);
 extern void exit_sem(struct task_struct *tsk);
 
 #else
-
-struct sysv_sem {
-	/* empty */
-};
 
 static inline int copy_semundo(unsigned long clone_flags, struct task_struct *tsk)
 {
