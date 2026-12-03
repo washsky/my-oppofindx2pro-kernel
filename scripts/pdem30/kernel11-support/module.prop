@@ -1,0 +1,6 @@
+id=pdem30_kernel11_support
+name=PDEM30 Kernel 11 Support
+version=2026.12.04
+versionCode=20261204
+author=PDEM30 kernel project
+description=Unified kernel11 audio, QCA6390 WLAN and guarded Droidspaces VINTF policy adaptation. Retains full SYSVIPC and IPv6 NAT support.

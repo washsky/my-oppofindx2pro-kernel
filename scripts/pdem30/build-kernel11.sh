@@ -2,13 +2,13 @@
 set -euo pipefail
 
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-OUT="${PDEM30_OUT_DIR:-$SRC/out-kernel9-build}"
-ARTIFACTS="${PDEM30_ARTIFACTS_DIR:-$SRC/artifacts-kernel9}"
+OUT="${PDEM30_OUT_DIR:-$SRC/out-kernel11-build}"
+ARTIFACTS="${PDEM30_ARTIFACTS_DIR:-$SRC/artifacts-kernel11}"
 CLANG_DIR="${PDEM30_CLANG_DIR:-}"
 JOBS="${PDEM30_JOBS:-$(getconf _NPROCESSORS_ONLN)}"
 EXPECTED_CONFIG_SHA256="33eeafc613390faa81fd22d1e2504a0bcdfad162b648c79a44de9ebe21309efe"
 EXPECTED_MODULE_SIGNING_PUBKEY_SHA256="9b623063208a7f8cf7a187078d924622048f82a3c4f030617ec7dc3fc5910d9d"
-EXPECTED_BASE_BOOT_SHA256="6157fbc607e3ff645c5685b753b51aaf5003ca9da0779761f3a02f7be45d3ece"
+EXPECTED_BASE_BOOT_SHA256="278460c89d2c1a791ae823984d30a58a86c55966d46ac9c2c5180919d835f8e4"
 
 : "${PDEM30_MODULE_SIGNING_KEY:?Set the original #9 private key via Actions secret PDEM30_MODULE_SIGNING_KEY; refusing an unsigned/mismatched release build}"
 : "${PDEM30_BASE_BOOT_IMAGE:?Set PDEM30_BASE_BOOT_IMAGE to the verified #9 ramdisk/DTB base image}"
@@ -30,11 +30,11 @@ export PATH="$CLANG_DIR:$PATH"
 export ARCH=arm64 LLVM=1 LLVM_IAS=0
 export CROSS_COMPILE=aarch64-linux-gnu- CLANG_TRIPLE=aarch64-linux-gnu-
 export OPLUS_FEATURE_SECURE_KEVENTUPLOAD=yes PDEM30_BUILD=1
-export KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=pdem30-kernel9 KBUILD_BUILD_VERSION=9
+export KBUILD_BUILD_USER=builder KBUILD_BUILD_HOST=pdem30-kernel11 KBUILD_BUILD_VERSION=11
 export LOCALVERSION=+
-export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-Fri Nov 27 00:27:38 CST 2026}"
+export KBUILD_BUILD_TIMESTAMP="${KBUILD_BUILD_TIMESTAMP:-Sat Nov 28 23:30:00 CST 2026}"
 
-cp "$SRC/configs/pdem30-kernel9.config" "$OUT/.config"
+cp "$SRC/configs/pdem30-kernel11.config" "$OUT/.config"
 mkdir -p "$OUT/certs"
 umask 077
 # Kbuild's certs/Makefile regenerates signing_key.pem when it is older than
@@ -53,7 +53,7 @@ make -C "$SRC" O="$OUT" CC=clang HOSTCC=clang PDEM30_BUILD=1 olddefconfig
 ACTUAL_CONFIG_SHA256="$(sha256sum "$OUT/.config" | awk '{print $1}')"
 if [[ "$ACTUAL_CONFIG_SHA256" != "$EXPECTED_CONFIG_SHA256" ]]; then
   echo "Config changed after olddefconfig: $ACTUAL_CONFIG_SHA256" >&2
-  diff -u "$SRC/configs/pdem30-kernel9.config" "$OUT/.config" || true
+  diff -u "$SRC/configs/pdem30-kernel11.config" "$OUT/.config" || true
   exit 3
 fi
 
@@ -69,18 +69,18 @@ cp "$OUT/arch/arm64/boot/Image.gz-dtb" "$ARTIFACTS/kernel/Image.gz-dtb"
 cp "$OUT/vmlinux" "$ARTIFACTS/kernel/vmlinux"
 cp "$OUT/Module.symvers" "$ARTIFACTS/kernel/Module.symvers"
 cp "$OUT/.config" "$ARTIFACTS/kernel/config"
-cp "$SRC/SOURCE-REVISION.txt" "$ARTIFACTS/kernel/"
-cp "$SRC/KERNEL9-SOURCE-MANIFEST.md" "$ARTIFACTS/kernel/"
+git -C "$SRC" rev-parse HEAD > "$ARTIFACTS/kernel/SOURCE-REVISION.txt"
+cp "$SRC/KERNEL11-RELEASE.md" "$ARTIFACTS/kernel/"
 
 [[ -f "$PDEM30_BASE_BOOT_IMAGE" ]] || { echo "Base boot image not found" >&2; exit 4; }
 ACTUAL_BASE_BOOT_SHA256="$(sha256sum "$PDEM30_BASE_BOOT_IMAGE" | awk '{print $1}')"
 [[ "$ACTUAL_BASE_BOOT_SHA256" == "$EXPECTED_BASE_BOOT_SHA256" ]] || { echo "Base boot image is not the known-good #9 ramdisk/DTB base" >&2; exit 7; }
 python3 "$SRC/scripts/pdem30/pack_ramonly_boot.py" \
   "$PDEM30_BASE_BOOT_IMAGE" "$ARTIFACTS/kernel/Image.gz-dtb" \
-  "$ARTIFACTS/kernel/boot-pdem30-kernel9-ramonly.img"
+  "$ARTIFACTS/kernel/boot-pdem30-kernel11-ramonly.img"
 
 (
   cd "$ARTIFACTS"
   find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 )
-echo "Kernel #9 build complete: $ARTIFACTS"
+echo "Kernel #11 build complete: $ARTIFACTS"

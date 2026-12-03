@@ -160,3 +160,8 @@ certs/*.key
 # Local kernel #9 build and artifact directories
 out-kernel9-*/
 artifacts-kernel9/
+
+# Kernel11 release outputs
+out-kernel11-*/
+artifacts-kernel11/
+artifacts-kernel11-support/

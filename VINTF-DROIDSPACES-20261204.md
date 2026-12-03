@@ -1,3 +1,5 @@
+> Historical standalone-module record. Current installations should use the unified [Kernel11 Support package](KERNEL11-RELEASE.md). Its VINTF behavior is unchanged.
+
 # PDEM30: keep Droidspaces features and adapt VINTF policy
 
 This branch starts from the original full-featured #11 commit 09f503c7f.

@@ -1,4 +1,4 @@
-name: PDEM30 kernel #9 reproducible build
+name: PDEM30 kernel #11 reproducible build
 
 on:
   workflow_dispatch:
@@ -12,18 +12,15 @@ on:
         description: 'Fastboot device serial; required only when RAM-only boot is enabled'
         required: false
         type: string
-  push:
-    branches:
-      - kernel9-release
 
 permissions:
   contents: read
 
 env:
   PDEM30_CLANG_DIR: /home/debian/ai/chat-on-steroids/research/droidspaces/toolchains/clang-r399163b/bin
-  PDEM30_OUT_DIR: ${{ github.workspace }}/.ci-out-kernel9
-  PDEM30_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts-kernel9
-  PDEM30_BASE_BOOT_IMAGE: ${{ vars.PDEM30_BASE_BOOT_IMAGE }}
+  PDEM30_OUT_DIR: ${{ github.workspace }}/.ci-out-kernel11
+  PDEM30_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts-kernel11
+  PDEM30_BASE_BOOT_IMAGE: ${{ vars.PDEM30_KERNEL11_BASE_BOOT_IMAGE }}
   PDEM30_MODULE_SIGNING_KEY: ${{ secrets.PDEM30_MODULE_SIGNING_KEY }}
   PDEM30_JOBS: '8'
 
@@ -47,20 +44,20 @@ jobs:
           command -v adb || true
       - name: Build kernel and modules
         shell: bash
-        run: ./scripts/pdem30/build-kernel9.sh
+        run: ./scripts/pdem30/build-kernel11.sh
       - name: RAM-only boot (opt-in; no partition writes)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.ramonly_boot }}
         shell: bash
         env:
           FASTBOOT_SERIAL: ${{ inputs.fastboot_serial }}
-          BASE_BOOT_IMAGE: ${{ vars.PDEM30_BASE_BOOT_IMAGE }}
+          BASE_BOOT_IMAGE: ${{ vars.PDEM30_KERNEL11_BASE_BOOT_IMAGE }}
         run: |
           set -euo pipefail
           test -n "$FASTBOOT_SERIAL" || { echo 'fastboot_serial input is required'; exit 2; }
-          test -n "$BASE_BOOT_IMAGE" || { echo 'Set repository variable PDEM30_BASE_BOOT_IMAGE to the runner-local known-good #9 boot image path'; exit 2; }
+          test -n "$BASE_BOOT_IMAGE" || { echo 'Set repository variable PDEM30_KERNEL11_BASE_BOOT_IMAGE to the runner-local known-good #9 boot image path'; exit 2; }
           test -n "$PDEM30_MODULE_SIGNING_KEY" || { echo 'Set Actions secret PDEM30_MODULE_SIGNING_KEY to the #9 module signing private key; refusing a hardware boot with mismatched module signatures'; exit 2; }
           test -f "$BASE_BOOT_IMAGE"
-          IMG="$PDEM30_ARTIFACTS_DIR/kernel/boot-pdem30-kernel9-ramonly.img"
+          IMG="$PDEM30_ARTIFACTS_DIR/kernel/boot-pdem30-kernel11-ramonly.img"
           test -f "$IMG"
           fastboot -s "$FASTBOOT_SERIAL" devices | grep -q "$FASTBOOT_SERIAL"
           command -v fastboot
@@ -90,7 +87,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pdem30-kernel9-${{ github.sha }}
-          path: artifacts-kernel9/
+          name: pdem30-kernel11-${{ github.sha }}
+          path: artifacts-kernel11/
           if-no-files-found: error
           retention-days: 30
