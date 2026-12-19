@@ -1,0 +1,1168 @@
+--- a/kernel/msm-4.9/drivers/android/Kconfig
++++ b/kernel/msm-4.9/drivers/android/Kconfig
+@@ -19,6 +19,15 @@
+ 	  Android process, using Binder to identify, invoke and pass arguments
+ 	  between said processes.
+ 
++config ANDROID_BINDERFS
++	bool "Android Binderfs filesystem"
++	depends on ANDROID_BINDER_IPC
++	default n
++	---help---
++	  Binderfs is a pseudo-filesystem for the Android Binder IPC driver.
++	  Each mount contains a binder-control device which can dynamically
++	  allocate Binder devices with separate context managers.
++
+ config ANDROID_BINDER_DEVICES
+ 	string "Android Binder devices"
+ 	depends on ANDROID_BINDER_IPC
+--- a/kernel/msm-4.9/drivers/android/Makefile
++++ b/kernel/msm-4.9/drivers/android/Makefile
+@@ -1,6 +1,7 @@
+ ccflags-y += -I$(src)			# needed for trace events
+ 
+ obj-$(CONFIG_ANDROID_BINDER_IPC)	+= binder.o binder_alloc.o
++obj-$(CONFIG_ANDROID_BINDERFS)	+= binderfs.o
+ obj-$(CONFIG_ANDROID_BINDER_IPC_SELFTEST) += binder_alloc_selftest.o
+ 
+ #ifdef OPLUS_FEATURE_HANS_FREEZE
+--- a/kernel/msm-4.9/drivers/android/binder.c
++++ b/kernel/msm-4.9/drivers/android/binder.c
+@@ -71,6 +71,7 @@
+ #include <linux/security.h>
+ #include <linux/spinlock.h>
+ #include "binder_alloc.h"
++#include "binder_internal.h"
+ #include "binder_trace.h"
+ #ifdef OPLUS_FEATURE_UIFIRST
+ #include <linux/uifirst/uifirst_sched_binder.h>
+@@ -145,7 +146,7 @@
+ 	BINDER_DEBUG_FAILED_TRANSACTION | BINDER_DEBUG_DEAD_TRANSACTION;
+ module_param_named(debug_mask, binder_debug_mask, uint, 0644);
+ 
+-static char *binder_devices_param = CONFIG_ANDROID_BINDER_DEVICES;
++char *binder_devices_param = CONFIG_ANDROID_BINDER_DEVICES;
+ module_param_named(devices, binder_devices_param, charp, S_IRUGO);
+ 
+ static DECLARE_WAIT_QUEUE_HEAD(binder_user_error_wait);
+@@ -264,20 +265,6 @@
+ 	return e;
+ }
+ 
+-struct binder_context {
+-	struct binder_node *binder_context_mgr_node;
+-	struct mutex context_mgr_node_lock;
+-
+-	kuid_t binder_context_mgr_uid;
+-	const char *name;
+-};
+-
+-struct binder_device {
+-	struct hlist_node hlist;
+-	struct miscdevice miscdev;
+-	struct binder_context context;
+-};
+-
+ /**
+  * struct binder_work - work enqueued on a worklist
+  * @entry:             node enqueued on list
+@@ -573,7 +560,9 @@
+ 	atomic_t tmp_ref;
+ 	struct binder_priority default_priority;
+ 	struct dentry *debugfs_entry;
++	struct dentry *binderfs_entry;
+ 	struct binder_alloc alloc;
++	struct binder_device *device;
+ 	struct binder_context *context;
+ 	spinlock_t inner_lock;
+ 	spinlock_t outer_lock;
+@@ -4793,11 +4782,23 @@
+ 	BUG_ON(!list_empty(&proc->todo));
+ 	BUG_ON(!list_empty(&proc->delivered_death));
+ 	binder_alloc_deferred_release(&proc->alloc);
++	binderfs_remove_file(proc->binderfs_entry);
+ 	put_task_struct(proc->tsk);
+ 	binder_stats_deleted(BINDER_STAT_PROC);
++	binder_device_put(proc->device);
+ 	kfree(proc);
+ }
+ 
++void binder_device_put(struct binder_device *device)
++{
++	if (refcount_dec_and_test(&device->ref)) {
++		if (WARN_ON(!device->is_binderfs))
++			return;
++		kfree((char *)device->context.name);
++		kfree(device);
++	}
++}
++
+ static void binder_free_thread(struct binder_thread *thread)
+ {
+ 	BUG_ON(!list_empty(&thread->todo));
+@@ -5308,6 +5309,7 @@
+ {
+ 	struct binder_proc *proc;
+ 	struct binder_device *binder_dev;
++	struct dentry *binderfs_proc_dir = NULL;
+ 
+ 	binder_debug(BINDER_DEBUG_OPEN_CLOSE, "%s: %d:%d\n", __func__,
+ 		     current->group_leader->pid, current->pid);
+@@ -5333,8 +5335,15 @@
+ 		proc->default_priority.prio = NICE_TO_PRIO(0);
+ 	}
+ 
+-	binder_dev = container_of(filp->private_data, struct binder_device,
+-				  miscdev);
++	if (is_binderfs_device(nodp)) {
++		binder_dev = nodp->i_private;
++		binderfs_proc_dir = binderfs_get_proc_log_dir(nodp->i_sb);
++	} else {
++		binder_dev = container_of(filp->private_data,
++					  struct binder_device, miscdev);
++	}
++	refcount_inc(&binder_dev->ref);
++	proc->device = binder_dev;
+ 	proc->context = &binder_dev->context;
+ 	binder_alloc_init(&proc->alloc);
+ 
+@@ -5365,6 +5374,21 @@
+ 			&binder_proc_fops);
+ 	}
+ 
++	if (binderfs_proc_dir) {
++		char strbuf[11];
++		struct dentry *binderfs_entry;
++
++		snprintf(strbuf, sizeof(strbuf), "%u", proc->pid);
++		binderfs_entry = binderfs_create_file(binderfs_proc_dir, strbuf,
++						     &binder_proc_fops,
++						     (void *)(unsigned long)proc->pid);
++		if (!IS_ERR(binderfs_entry))
++			proc->binderfs_entry = binderfs_entry;
++		else if (PTR_ERR(binderfs_entry) != -EEXIST)
++			pr_warn("Unable to create binderfs proc log %s: %ld\n",
++				strbuf, PTR_ERR(binderfs_entry));
++	}
++
+ 	return 0;
+ }
+ 
+@@ -6249,7 +6273,7 @@
+ 	return 0;
+ }
+ 
+-static const struct file_operations binder_fops = {
++const struct file_operations binder_fops = {
+ 	.owner = THIS_MODULE,
+ 	.poll = binder_poll,
+ 	.unlocked_ioctl = binder_ioctl,
+@@ -6265,6 +6289,46 @@
+ BINDER_DEBUG_ENTRY(transactions);
+ BINDER_DEBUG_ENTRY(transaction_log);
+ 
++int binderfs_create_logs(struct dentry *root, struct dentry **proc_log_dir)
++{
++	struct dentry *logs, *dentry;
++
++	logs = binderfs_create_dir(root, "binder_logs");
++	if (IS_ERR(logs))
++		return PTR_ERR(logs);
++
++	dentry = binderfs_create_file(logs, "stats", &binder_stats_fops, NULL);
++	if (IS_ERR(dentry))
++		return PTR_ERR(dentry);
++
++	dentry = binderfs_create_file(logs, "state", &binder_state_fops, NULL);
++	if (IS_ERR(dentry))
++		return PTR_ERR(dentry);
++
++	dentry = binderfs_create_file(logs, "transactions",
++				      &binder_transactions_fops, NULL);
++	if (IS_ERR(dentry))
++		return PTR_ERR(dentry);
++
++	dentry = binderfs_create_file(logs, "transaction_log",
++				      &binder_transaction_log_fops,
++				      &binder_transaction_log);
++	if (IS_ERR(dentry))
++		return PTR_ERR(dentry);
++
++	dentry = binderfs_create_file(logs, "failed_transaction_log",
++				      &binder_transaction_log_fops,
++				      &binder_transaction_log_failed);
++	if (IS_ERR(dentry))
++		return PTR_ERR(dentry);
++
++	*proc_log_dir = binderfs_create_dir(logs, "proc");
++	if (IS_ERR(*proc_log_dir))
++		return PTR_ERR(*proc_log_dir);
++
++	return 0;
++}
++
+ static int __init init_binder_device(const char *name)
+ {
+ 	int ret;
+@@ -6278,6 +6342,7 @@
+ 	binder_device->miscdev.minor = MISC_DYNAMIC_MINOR;
+ 	binder_device->miscdev.name = name;
+ 
++	refcount_set(&binder_device->ref, 1);
+ 	binder_device->context.binder_context_mgr_uid = INVALID_UID;
+ 	binder_device->context.name = name;
+ 	mutex_init(&binder_device->context.context_mgr_node_lock);
+@@ -6344,21 +6409,29 @@
+ 	 * Copy the module_parameter string, because we don't want to
+ 	 * tokenize it in-place.
+ 	 */
+-	device_names = kzalloc(strlen(binder_devices_param) + 1, GFP_KERNEL);
+-	if (!device_names) {
+-		ret = -ENOMEM;
+-		goto err_alloc_device_names_failed;
++	device_names = NULL;
++	if (!IS_ENABLED(CONFIG_ANDROID_BINDERFS) && *binder_devices_param) {
++		device_names = kzalloc(strlen(binder_devices_param) + 1,
++				       GFP_KERNEL);
++		if (!device_names) {
++			ret = -ENOMEM;
++			goto err_alloc_device_names_failed;
++		}
++		strcpy(device_names, binder_devices_param);
++
++		device_tmp = device_names;
++		while ((device_name = strsep(&device_tmp, ","))) {
++			ret = init_binder_device(device_name);
++			if (ret)
++				goto err_init_binder_device_failed;
++		}
+ 	}
+-	strcpy(device_names, binder_devices_param);
+ 
+-	device_tmp = device_names;
+-	while ((device_name = strsep(&device_tmp, ","))) {
+-		ret = init_binder_device(device_name);
+-		if (ret)
+-			goto err_init_binder_device_failed;
+-	}
++	ret = init_binderfs();
++	if (ret)
++		goto err_init_binder_device_failed;
+ 
+-	return ret;
++	return 0;
+ 
+ err_init_binder_device_failed:
+ 	hlist_for_each_entry_safe(device, tmp, &binder_devices, hlist) {
+--- /dev/null
++++ b/kernel/msm-4.9/drivers/android/binder_internal.h
+@@ -0,0 +1,69 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_BINDER_INTERNAL_H
++#define _LINUX_BINDER_INTERNAL_H
++
++#include <linux/fs.h>
++#include <linux/init.h>
++#include <linux/list.h>
++#include <linux/miscdevice.h>
++#include <linux/mutex.h>
++#include <linux/refcount.h>
++#include <linux/types.h>
++#include <linux/uidgid.h>
++
++struct binder_node;
++
++struct binder_context {
++	struct binder_node *binder_context_mgr_node;
++	struct mutex context_mgr_node_lock;
++	kuid_t binder_context_mgr_uid;
++	const char *name;
++};
++
++struct binder_device {
++	struct hlist_node hlist;
++	struct miscdevice miscdev;
++	struct binder_context context;
++	struct inode *binderfs_inode;
++	refcount_t ref;
++	bool is_binderfs;
++};
++
++extern const struct file_operations binder_fops;
++extern char *binder_devices_param;
++void binder_device_put(struct binder_device *device);
++
++#ifdef CONFIG_ANDROID_BINDERFS
++bool is_binderfs_device(const struct inode *inode);
++int __init init_binderfs(void);
++struct dentry *binderfs_create_file(struct dentry *dir, const char *name,
++				    const struct file_operations *fops,
++				    void *data);
++struct dentry *binderfs_create_dir(struct dentry *dir, const char *name);
++void binderfs_remove_file(struct dentry *dentry);
++struct dentry *binderfs_get_proc_log_dir(struct super_block *sb);
++int binderfs_create_logs(struct dentry *root, struct dentry **proc_log_dir);
++#else
++static inline bool is_binderfs_device(const struct inode *inode)
++{
++	return false;
++}
++static inline struct dentry *binderfs_create_file(struct dentry *dir,
++						  const char *name,
++						  const struct file_operations *fops,
++						  void *data)
++{
++	return ERR_PTR(-ENODEV);
++}
++static inline struct dentry *binderfs_get_proc_log_dir(struct super_block *sb)
++{
++	return NULL;
++}
++static inline int __init init_binderfs(void)
++{
++	return 0;
++}
++static inline void binderfs_remove_file(struct dentry *dentry) { }
++#endif
++
++#endif /* _LINUX_BINDER_INTERNAL_H */
+--- /dev/null
++++ b/kernel/msm-4.9/drivers/android/binderfs.c
+@@ -0,0 +1,789 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++
++#include <linux/errno.h>
++#include <linux/capability.h>
++#include <linux/fs.h>
++#include <linux/fsnotify.h>
++#include <linux/gfp.h>
++#include <linux/idr.h>
++#include <linux/init.h>
++#include <linux/ipc_namespace.h>
++#include <linux/kdev_t.h>
++#include <linux/kernel.h>
++#include <linux/list.h>
++#include <linux/namei.h>
++#include <linux/magic.h>
++#include <linux/major.h>
++#include <linux/miscdevice.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/mount.h>
++#include <linux/parser.h>
++#include <linux/radix-tree.h>
++#include <linux/sched.h>
++#include <linux/seq_file.h>
++#include <linux/slab.h>
++#include <linux/spinlock_types.h>
++#include <linux/stddef.h>
++#include <linux/string.h>
++#include <linux/types.h>
++#include <linux/uaccess.h>
++#include <linux/user_namespace.h>
++#include <uapi/asm-generic/errno-base.h>
++#include <uapi/linux/android/binder.h>
++#include <uapi/linux/android/binderfs.h>
++
++#include "binder_internal.h"
++
++#define FIRST_INODE 1
++#define SECOND_INODE 2
++#define INODE_OFFSET 3
++#define INTSTRLEN 21
++#define BINDERFS_MAX_MINOR (1U << MINORBITS)
++/* Ensure that the initial ipc namespace always has devices available. */
++#define BINDERFS_MAX_MINOR_CAPPED (BINDERFS_MAX_MINOR - 4)
++
++static dev_t binderfs_dev;
++static DEFINE_MUTEX(binderfs_minors_mutex);
++static DEFINE_IDA(binderfs_minors);
++
++/**
++ * binderfs_mount_opts - mount options for binderfs
++ * @max: maximum number of allocatable binderfs binder devices
++ */
++struct binderfs_mount_opts {
++	int max;
++	int stats_mode;
++};
++
++enum {
++	Opt_max,
++	Opt_stats_mode,
++	Opt_err
++};
++
++enum binderfs_stats_mode {
++	STATS_NONE,
++	STATS_GLOBAL,
++};
++
++static const match_table_t tokens = {
++	{ Opt_max, "max=%d" },
++	{ Opt_stats_mode, "stats=%s" },
++	{ Opt_err, NULL }
++};
++
++/**
++ * binderfs_info - information about a binderfs mount
++ * @ipc_ns:         The ipc namespace the binderfs mount belongs to.
++ * @control_dentry: This records the dentry of this binderfs mount
++ *                  binder-control device.
++ * @root_uid:       uid that needs to be used when a new binder device is
++ *                  created.
++ * @root_gid:       gid that needs to be used when a new binder device is
++ *                  created.
++ * @mount_opts:     The mount options in use.
++ * @device_count:   The current number of allocated binder devices.
++ */
++struct binderfs_info {
++#ifdef CONFIG_IPC_NS
++	struct ipc_namespace *ipc_ns;
++#endif
++	struct dentry *control_dentry;
++	kuid_t root_uid;
++	kgid_t root_gid;
++	struct binderfs_mount_opts mount_opts;
++	int device_count;
++	struct dentry *proc_log_dir;
++};
++
++static inline struct binderfs_info *BINDERFS_I(const struct inode *inode)
++{
++	return inode->i_sb->s_fs_info;
++}
++
++bool is_binderfs_device(const struct inode *inode)
++{
++	if (inode->i_sb->s_magic == BINDERFS_SUPER_MAGIC)
++		return true;
++
++	return false;
++}
++
++/**
++ * binderfs_binder_device_create - allocate inode from super block of a
++ *                                 binderfs mount
++ * @ref_inode: inode from wich the super block will be taken
++ * @userp:     buffer to copy information about new device for userspace to
++ * @req:       struct binderfs_device as copied from userspace
++ *
++ * This function allocates a new binder_device and reserves a new minor
++ * number for it.
++ * Minor numbers are limited and tracked globally in binderfs_minors. The
++ * function will stash a struct binder_device for the specific binder
++ * device in i_private of the inode.
++ * It will go on to allocate a new inode from the super block of the
++ * filesystem mount, stash a struct binder_device in its i_private field
++ * and attach a dentry to that inode.
++ *
++ * Return: 0 on success, negative errno on failure
++ */
++static int binderfs_binder_device_create(struct inode *ref_inode,
++					 struct binderfs_device __user *userp,
++					 struct binderfs_device *req)
++{
++	int minor, ret;
++	struct dentry *dentry, *root;
++	struct binder_device *device;
++	char *name = NULL;
++	size_t name_len;
++	struct inode *inode = NULL;
++	struct super_block *sb = ref_inode->i_sb;
++	struct binderfs_info *info = sb->s_fs_info;
++#if defined(CONFIG_IPC_NS)
++	bool use_reserve = (info->ipc_ns == &init_ipc_ns);
++#else
++	bool use_reserve = true;
++#endif
++
++	/* Reserve new minor number for the new device. */
++	mutex_lock(&binderfs_minors_mutex);
++	if (++info->device_count <= info->mount_opts.max)
++		minor = ida_simple_get(&binderfs_minors, 0,
++				       use_reserve ? BINDERFS_MAX_MINOR :
++					     BINDERFS_MAX_MINOR_CAPPED,
++				       GFP_KERNEL);
++	else
++		minor = -ENOSPC;
++	if (minor < 0) {
++		--info->device_count;
++		mutex_unlock(&binderfs_minors_mutex);
++		return minor;
++	}
++	mutex_unlock(&binderfs_minors_mutex);
++
++	ret = -ENOMEM;
++	device = kzalloc(sizeof(*device), GFP_KERNEL);
++	if (!device)
++		goto err;
++
++	inode = new_inode(sb);
++	if (!inode)
++		goto err;
++
++	inode->i_ino = minor + INODE_OFFSET;
++	inode->i_mtime = inode->i_atime = inode->i_ctime = current_time(inode);
++	init_special_inode(inode, S_IFCHR | 0600,
++			   MKDEV(MAJOR(binderfs_dev), minor));
++	inode->i_fop = &binder_fops;
++	inode->i_uid = info->root_uid;
++	inode->i_gid = info->root_gid;
++
++	req->name[BINDERFS_MAX_NAME] = '\0'; /* NUL-terminate */
++	name_len = strlen(req->name);
++	if (!name_len || strchr(req->name, '/') ||
++	    !strcmp(req->name, ".") || !strcmp(req->name, "..")) {
++		ret = -EINVAL;
++		goto err;
++	}
++	/* Make sure to include terminating NUL byte */
++	name = kmemdup(req->name, name_len + 1, GFP_KERNEL);
++	if (!name)
++		goto err;
++
++	device->binderfs_inode = inode;
++	device->is_binderfs = true;
++	refcount_set(&device->ref, 1);
++	device->context.binder_context_mgr_uid = INVALID_UID;
++	device->context.name = name;
++	device->miscdev.name = name;
++	device->miscdev.minor = minor;
++	mutex_init(&device->context.context_mgr_node_lock);
++
++	req->major = MAJOR(binderfs_dev);
++	req->minor = minor;
++
++	if (userp && copy_to_user(userp, req, sizeof(*req))) {
++		ret = -EFAULT;
++		goto err;
++	}
++
++	root = sb->s_root;
++	inode_lock(d_inode(root));
++
++	/* look it up */
++	dentry = lookup_one_len(name, root, name_len);
++	if (IS_ERR(dentry)) {
++		inode_unlock(d_inode(root));
++		ret = PTR_ERR(dentry);
++		goto err;
++	}
++
++	if (d_really_is_positive(dentry)) {
++		/* already exists */
++		dput(dentry);
++		inode_unlock(d_inode(root));
++		ret = -EEXIST;
++		goto err;
++	}
++
++	inode->i_private = device;
++	d_instantiate(dentry, inode);
++	fsnotify_create(root->d_inode, dentry);
++	inode_unlock(d_inode(root));
++
++	return 0;
++
++err:
++	kfree(name);
++	kfree(device);
++	mutex_lock(&binderfs_minors_mutex);
++	--info->device_count;
++	ida_simple_remove(&binderfs_minors, minor);
++	mutex_unlock(&binderfs_minors_mutex);
++	iput(inode);
++
++	return ret;
++}
++
++/**
++ * binderfs_ctl_ioctl - handle binder device node allocation requests
++ *
++ * The request handler for the binder-control device. All requests operate on
++ * the binderfs mount the binder-control device resides in:
++ * - BINDER_CTL_ADD
++ *   Allocate a new binder device.
++ *
++ * Return: 0 on success, negative errno on failure
++ */
++static long binder_ctl_ioctl(struct file *file, unsigned int cmd,
++			     unsigned long arg)
++{
++	int ret = -EINVAL;
++	struct inode *inode = file_inode(file);
++	struct binderfs_device __user *device = (struct binderfs_device __user *)arg;
++	struct binderfs_device device_req;
++
++	switch (cmd) {
++	case BINDER_CTL_ADD:
++		ret = copy_from_user(&device_req, device, sizeof(device_req));
++		if (ret) {
++			ret = -EFAULT;
++			break;
++		}
++
++		ret = binderfs_binder_device_create(inode, device, &device_req);
++		break;
++	default:
++		break;
++	}
++
++	return ret;
++}
++
++static void binderfs_evict_inode(struct inode *inode)
++{
++	struct binder_device *device;
++	struct binderfs_info *info;
++
++	/*
++	 * BinderFS regular files (such as per-process log entries) use
++	 * i_private for file-specific data. Only character-device inodes
++	 * store a struct binder_device there.
++	 */
++	if (!S_ISCHR(inode->i_mode)) {
++		clear_inode(inode);
++		return;
++	}
++
++	device = inode->i_private;
++	info = BINDERFS_I(inode);
++
++	clear_inode(inode);
++
++	if (!device)
++		return;
++
++	mutex_lock(&binderfs_minors_mutex);
++	/* binder-control has a minor too, but is not an allocatable device. */
++	if (device->miscdev.name)
++		--info->device_count;
++	ida_simple_remove(&binderfs_minors, device->miscdev.minor);
++	mutex_unlock(&binderfs_minors_mutex);
++
++	binder_device_put(device);
++}
++
++/**
++ * binderfs_parse_mount_opts - parse binderfs mount options
++ * @data: options to set (can be NULL in which case defaults are used)
++ */
++static int binderfs_parse_mount_opts(char *data,
++				     struct binderfs_mount_opts *opts)
++{
++	char *p, *stats;
++	opts->max = BINDERFS_MAX_MINOR;
++	opts->stats_mode = STATS_NONE;
++
++	while ((p = strsep(&data, ",")) != NULL) {
++		substring_t args[MAX_OPT_ARGS];
++		int token;
++		int max_devices;
++
++		if (!*p)
++			continue;
++
++		token = match_token(p, tokens, args);
++		switch (token) {
++		case Opt_max:
++			if (match_int(&args[0], &max_devices) ||
++			    (max_devices < 0 ||
++			     (max_devices > BINDERFS_MAX_MINOR)))
++				return -EINVAL;
++
++			opts->max = max_devices;
++			break;
++			case Opt_stats_mode:
++				if (!capable(CAP_SYS_ADMIN))
++					return -EPERM;
++
++				stats = match_strdup(&args[0]);
++				if (!stats)
++					return -ENOMEM;
++
++				if (strcmp(stats, "global") != 0) {
++					kfree(stats);
++					return -EINVAL;
++				}
++
++				opts->stats_mode = STATS_GLOBAL;
++				kfree(stats);
++				break;
++		default:
++			pr_err("Invalid mount options\n");
++			return -EINVAL;
++		}
++	}
++
++	return 0;
++}
++
++static int binderfs_remount(struct super_block *sb, int *flags, char *data)
++{
++	struct binderfs_info *info = sb->s_fs_info;
++	int prev_stats_mode = info->mount_opts.stats_mode;
++	int ret;
++
++	ret = binderfs_parse_mount_opts(data, &info->mount_opts);
++	if (ret)
++		return ret;
++
++	if (prev_stats_mode != info->mount_opts.stats_mode) {
++		pr_err("Binderfs stats mode cannot be changed during a remount\n");
++		info->mount_opts.stats_mode = prev_stats_mode;
++		return -EINVAL;
++	}
++
++	return 0;
++}
++
++static int binderfs_show_mount_opts(struct seq_file *seq, struct dentry *root)
++{
++	struct binderfs_info *info;
++
++	info = root->d_sb->s_fs_info;
++	if (info->mount_opts.max <= BINDERFS_MAX_MINOR)
++		seq_printf(seq, ",max=%d", info->mount_opts.max);
++	if (info->mount_opts.stats_mode == STATS_GLOBAL)
++		seq_printf(seq, ",stats=global");
++
++	return 0;
++}
++
++static const struct super_operations binderfs_super_ops = {
++	.evict_inode    = binderfs_evict_inode,
++	.remount_fs	= binderfs_remount,
++	.show_options	= binderfs_show_mount_opts,
++	.statfs         = simple_statfs,
++};
++
++static inline bool is_binderfs_control_device(const struct dentry *dentry)
++{
++	struct binderfs_info *info = dentry->d_sb->s_fs_info;
++	return info->control_dentry == dentry;
++}
++
++static int binderfs_rename(struct inode *old_dir, struct dentry *old_dentry,
++			   struct inode *new_dir, struct dentry *new_dentry,
++			   unsigned int flags)
++{
++	if (is_binderfs_control_device(old_dentry) ||
++	    is_binderfs_control_device(new_dentry))
++		return -EPERM;
++
++	return simple_rename(old_dir, old_dentry, new_dir, new_dentry, flags);
++}
++
++static int binderfs_unlink(struct inode *dir, struct dentry *dentry)
++{
++	if (is_binderfs_control_device(dentry))
++		return -EPERM;
++
++	return simple_unlink(dir, dentry);
++}
++
++static const struct file_operations binder_ctl_fops = {
++	.owner		= THIS_MODULE,
++	.open		= nonseekable_open,
++	.unlocked_ioctl	= binder_ctl_ioctl,
++	.compat_ioctl	= binder_ctl_ioctl,
++	.llseek		= noop_llseek,
++};
++
++/**
++ * binderfs_binder_ctl_create - create a new binder-control device
++ * @sb: super block of the binderfs mount
++ *
++ * This function creates a new binder-control device node in the binderfs mount
++ * referred to by @sb.
++ *
++ * Return: 0 on success, negative errno on failure
++ */
++static int binderfs_binder_ctl_create(struct super_block *sb)
++{
++	int minor = -1, ret;
++	struct dentry *dentry;
++	struct binder_device *device;
++	struct inode *inode = NULL;
++	struct dentry *root = sb->s_root;
++	struct binderfs_info *info = sb->s_fs_info;
++#if defined(CONFIG_IPC_NS)
++	bool use_reserve = (info->ipc_ns == &init_ipc_ns);
++#else
++	bool use_reserve = true;
++#endif
++
++	device = kzalloc(sizeof(*device), GFP_KERNEL);
++	if (!device)
++		return -ENOMEM;
++
++	/* If we have already created a binder-control node, return. */
++	if (info->control_dentry) {
++		ret = 0;
++		goto out;
++	}
++
++	ret = -ENOMEM;
++	inode = new_inode(sb);
++	if (!inode)
++		goto out;
++
++	/* Reserve a new minor number for the new device. */
++	mutex_lock(&binderfs_minors_mutex);
++	minor = ida_simple_get(&binderfs_minors, 0,
++			       use_reserve ? BINDERFS_MAX_MINOR :
++				     BINDERFS_MAX_MINOR_CAPPED,
++			       GFP_KERNEL);
++	mutex_unlock(&binderfs_minors_mutex);
++	if (minor < 0) {
++		ret = minor;
++		goto out;
++	}
++
++	inode->i_ino = SECOND_INODE;
++	inode->i_mtime = inode->i_atime = inode->i_ctime = current_time(inode);
++	init_special_inode(inode, S_IFCHR | 0600,
++			   MKDEV(MAJOR(binderfs_dev), minor));
++	inode->i_fop = &binder_ctl_fops;
++	inode->i_uid = info->root_uid;
++	inode->i_gid = info->root_gid;
++
++	device->binderfs_inode = inode;
++	device->is_binderfs = true;
++	refcount_set(&device->ref, 1);
++	device->miscdev.minor = minor;
++
++	dentry = d_alloc_name(root, "binder-control");
++	if (!dentry)
++		goto out;
++
++	inode->i_private = device;
++	info->control_dentry = dentry;
++	d_add(dentry, inode);
++
++	return 0;
++
++out:
++	if (minor >= 0) {
++		mutex_lock(&binderfs_minors_mutex);
++		ida_simple_remove(&binderfs_minors, minor);
++		mutex_unlock(&binderfs_minors_mutex);
++	}
++	kfree(device);
++	iput(inode);
++
++	return ret;
++}
++
++static struct dentry *binderfs_create_dentry(struct dentry *parent,
++						     const char *name)
++{
++	struct dentry *dentry;
++
++	dentry = lookup_one_len(name, parent, strlen(name));
++	if (IS_ERR(dentry))
++		return dentry;
++
++	if (d_really_is_positive(dentry)) {
++		dput(dentry);
++		return ERR_PTR(-EEXIST);
++	}
++
++	return dentry;
++}
++
++static struct inode *binderfs_make_inode(struct super_block *sb, int mode)
++{
++	struct inode *inode;
++
++	inode = new_inode(sb);
++	if (inode) {
++		inode->i_ino = iunique(sb, BINDERFS_MAX_MINOR + INODE_OFFSET);
++		inode->i_mode = mode;
++		inode->i_atime = inode->i_mtime = inode->i_ctime = current_time(inode);
++	}
++
++	return inode;
++}
++
++struct dentry *binderfs_create_file(struct dentry *parent, const char *name,
++				    const struct file_operations *fops,
++				    void *data)
++{
++	struct dentry *dentry;
++	struct inode *inode, *parent_inode = d_inode(parent);
++	struct super_block *sb = parent_inode->i_sb;
++
++	inode_lock(parent_inode);
++	dentry = binderfs_create_dentry(parent, name);
++	if (IS_ERR(dentry))
++		goto out;
++
++	inode = binderfs_make_inode(sb, S_IFREG | 0444);
++	if (!inode) {
++		dput(dentry);
++		dentry = ERR_PTR(-ENOMEM);
++		goto out;
++	}
++
++	inode->i_fop = fops;
++	inode->i_private = data;
++	d_instantiate(dentry, inode);
++	fsnotify_create(parent_inode, dentry);
++out:
++	inode_unlock(parent_inode);
++	return dentry;
++}
++
++struct dentry *binderfs_create_dir(struct dentry *parent, const char *name)
++{
++	struct dentry *dentry;
++	struct inode *inode, *parent_inode = d_inode(parent);
++	struct super_block *sb = parent_inode->i_sb;
++
++	inode_lock(parent_inode);
++	dentry = binderfs_create_dentry(parent, name);
++	if (IS_ERR(dentry))
++		goto out;
++
++	inode = binderfs_make_inode(sb, S_IFDIR | 0755);
++	if (!inode) {
++		dput(dentry);
++		dentry = ERR_PTR(-ENOMEM);
++		goto out;
++	}
++
++	inode->i_fop = &simple_dir_operations;
++	inode->i_op = &simple_dir_inode_operations;
++	set_nlink(inode, 2);
++	d_instantiate(dentry, inode);
++	inc_nlink(parent_inode);
++	fsnotify_mkdir(parent_inode, dentry);
++out:
++	inode_unlock(parent_inode);
++	return dentry;
++}
++
++void binderfs_remove_file(struct dentry *dentry)
++{
++	struct inode *parent_inode;
++
++	if (!dentry)
++		return;
++
++	parent_inode = d_inode(dentry->d_parent);
++	inode_lock(parent_inode);
++	if (d_really_is_positive(dentry)) {
++		dget(dentry);
++		simple_unlink(parent_inode, dentry);
++		d_delete(dentry);
++		dput(dentry);
++	}
++	inode_unlock(parent_inode);
++}
++
++struct dentry *binderfs_get_proc_log_dir(struct super_block *sb)
++{
++	struct binderfs_info *info = sb->s_fs_info;
++
++	return info->proc_log_dir;
++}
++
++static const struct inode_operations binderfs_dir_inode_operations = {
++	.lookup = simple_lookup,
++	.rename = binderfs_rename,
++	.unlink = binderfs_unlink,
++};
++
++static int binderfs_fill_super(struct super_block *sb, void *data, int silent)
++{
++	int ret;
++	struct binderfs_info *info;
++	struct inode *inode = NULL;
++	struct binderfs_device device_info = { 0 };
++	const char *name;
++	size_t len;
++
++	sb->s_blocksize = PAGE_SIZE;
++	sb->s_blocksize_bits = PAGE_SHIFT;
++
++	/*
++	 * The binderfs filesystem can be mounted by userns root in a
++	 * non-initial userns. By default such mounts have the SB_I_NODEV flag
++	 * set in s_iflags to prevent security issues where userns root can
++	 * just create random device nodes via mknod() since it owns the
++	 * filesystem mount. But binderfs does not allow to create any files
++	 * including devices nodes. The only way to create binder devices nodes
++	 * is through the binder-control device which userns root is explicitly
++	 * allowed to do. So removing the SB_I_NODEV flag from s_iflags is both
++	 * necessary and safe.
++	 */
++	sb->s_iflags &= ~SB_I_NODEV;
++	sb->s_iflags |= SB_I_NOEXEC;
++	sb->s_magic = BINDERFS_SUPER_MAGIC;
++	sb->s_op = &binderfs_super_ops;
++	sb->s_time_gran = 1;
++
++	sb->s_fs_info = kzalloc(sizeof(struct binderfs_info), GFP_KERNEL);
++	if (!sb->s_fs_info)
++		return -ENOMEM;
++	info = sb->s_fs_info;
++
++#ifdef CONFIG_IPC_NS
++	info->ipc_ns = get_ipc_ns(current->nsproxy->ipc_ns);
++#endif
++
++	ret = binderfs_parse_mount_opts(data, &info->mount_opts);
++	if (ret)
++		return ret;
++
++	info->root_gid = make_kgid(sb->s_user_ns, 0);
++	if (!gid_valid(info->root_gid))
++		info->root_gid = GLOBAL_ROOT_GID;
++	info->root_uid = make_kuid(sb->s_user_ns, 0);
++	if (!uid_valid(info->root_uid))
++		info->root_uid = GLOBAL_ROOT_UID;
++
++	inode = new_inode(sb);
++	if (!inode)
++		return -ENOMEM;
++
++	inode->i_ino = FIRST_INODE;
++	inode->i_fop = &simple_dir_operations;
++	inode->i_mode = S_IFDIR | 0755;
++	inode->i_mtime = inode->i_atime = inode->i_ctime = current_time(inode);
++	inode->i_op = &binderfs_dir_inode_operations;
++	set_nlink(inode, 2);
++
++	sb->s_root = d_make_root(inode);
++	if (!sb->s_root)
++		return -ENOMEM;
++
++	ret = binderfs_binder_ctl_create(sb);
++	if (ret)
++		return ret;
++
++	name = binder_devices_param;
++	while (name && *name) {
++		len = strcspn(name, ",");
++		if (!len) {
++			name++;
++			continue;
++		}
++		if (len > BINDERFS_MAX_NAME)
++			return -E2BIG;
++
++		memset(&device_info, 0, sizeof(device_info));
++		memcpy(device_info.name, name, len);
++		device_info.name[len] = '\0';
++		ret = binderfs_binder_device_create(inode, NULL, &device_info);
++		if (ret)
++			return ret;
++
++		name += len;
++		if (*name == ',')
++			name++;
++	}
++
++	if (info->mount_opts.stats_mode == STATS_GLOBAL)
++		return binderfs_create_logs(sb->s_root, &info->proc_log_dir);
++
++	return 0;
++}
++
++static struct dentry *binderfs_mount(struct file_system_type *fs_type,
++				     int flags, const char *dev_name,
++				     void *data)
++{
++	return mount_nodev(fs_type, flags, data, binderfs_fill_super);
++}
++
++static void binderfs_kill_super(struct super_block *sb)
++{
++	struct binderfs_info *info = sb->s_fs_info;
++
++	kill_litter_super(sb);
++
++#ifdef CONFIG_IPC_NS
++	if (info && info->ipc_ns)
++		put_ipc_ns(info->ipc_ns);
++#endif
++
++	kfree(info);
++}
++
++static struct file_system_type binder_fs_type = {
++	.name		= "binder",
++	.mount		= binderfs_mount,
++	.kill_sb	= binderfs_kill_super,
++	.fs_flags	= 0,
++};
++
++int __init init_binderfs(void)
++{
++	int ret;
++
++	/* Allocate new major number for binderfs. */
++	ret = alloc_chrdev_region(&binderfs_dev, 0, BINDERFS_MAX_MINOR,
++				  "binder");
++	if (ret)
++		return ret;
++
++	ret = register_filesystem(&binder_fs_type);
++	if (ret) {
++		unregister_chrdev_region(binderfs_dev, BINDERFS_MAX_MINOR);
++		return ret;
++	}
++
++	return ret;
++}
+--- a/kernel/msm-4.9/include/uapi/linux/magic.h
++++ b/kernel/msm-4.9/include/uapi/linux/magic.h
+@@ -69,6 +69,7 @@
+ #define BDEVFS_MAGIC            0x62646576
+ #define DAXFS_MAGIC             0x64646178
+ #define BINFMTFS_MAGIC          0x42494e4d
++#define BINDERFS_SUPER_MAGIC	0x6c6f6f70
+ #define DEVPTS_SUPER_MAGIC	0x1cd1
+ #define FUTEXFS_SUPER_MAGIC	0xBAD1DEA
+ #define PIPEFS_MAGIC            0x50495045
+--- /dev/null
++++ b/kernel/msm-4.9/include/uapi/linux/android/binderfs.h
+@@ -0,0 +1,23 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++/*
++ * Copyright (C) 2018 Canonical Ltd.
++ */
++
++#ifndef _UAPI_LINUX_ANDROID_BINDERFS_H
++#define _UAPI_LINUX_ANDROID_BINDERFS_H
++
++#include <linux/android/binder.h>
++#include <linux/types.h>
++#include <linux/ioctl.h>
++
++#define BINDERFS_MAX_NAME 255
++
++struct binderfs_device {
++	char name[BINDERFS_MAX_NAME + 1];
++	__u32 major;
++	__u32 minor;
++};
++
++#define BINDER_CTL_ADD _IOWR('b', 1, struct binderfs_device)
++
++#endif /* _UAPI_LINUX_ANDROID_BINDERFS_H */
+--- a/kernel/msm-4.9/security/selinux/hooks.c
++++ b/kernel/msm-4.9/security/selinux/hooks.c
+@@ -823,7 +823,8 @@
+ 	if (!strcmp(sb->s_type->name, "debugfs") ||
+ 	    !strcmp(sb->s_type->name, "tracefs") ||
+ 	    !strcmp(sb->s_type->name, "sysfs") ||
+-	    !strcmp(sb->s_type->name, "pstore"))
++	    !strcmp(sb->s_type->name, "pstore") ||
++	    !strcmp(sb->s_type->name, "binder"))
+ 		sbsec->flags |= SE_SBGENFS;
+ 
+ 	if (!sbsec->behavior) {

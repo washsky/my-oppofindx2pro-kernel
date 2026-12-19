@@ -1,0 +1,189 @@
+--- a/kernel/msm-4.9/init/main.c
++++ b/kernel/msm-4.9/init/main.c
+@@ -95,6 +95,12 @@
+ 
+ static int kernel_init(void *);
+ 
++#ifdef CONFIG_OPLUS_FEATURE_PROJECTINFO
++extern void __init oplus_normalize_external_charger_boot(char *boot_cmdline,
++							 char *saved_cmdline,
++							 char *init_cmdline);
++#endif
++
+ extern void init_IRQ(void);
+ extern void fork_init(void);
+ extern void radix_tree_init(void);
+@@ -510,6 +516,11 @@
+ 	boot_init_stack_canary();
+ 	mm_init_cpumask(&init_mm);
+ 	setup_command_line(command_line);
++#ifdef CONFIG_OPLUS_FEATURE_PROJECTINFO
++	oplus_normalize_external_charger_boot(boot_command_line,
++					      saved_command_line,
++					      static_command_line);
++#endif
+ 	setup_nr_cpu_ids();
+ 	setup_per_cpu_areas();
+ 	smp_prepare_boot_cpu();	/* arch-specific boot-cpu hooks */
+--- a/kernel/msm-4.9/drivers/input/misc/qpnp-power-on.c
++++ b/kernel/msm-4.9/drivers/input/misc/qpnp-power-on.c
+@@ -790,11 +790,14 @@
+ int qpnp_pon_system_pwr_off(enum pon_power_off_type type)
+ {
+ 	int rc = 0;
++	int pon_rc;
+ 	struct qpnp_pon *pon = sys_reset_dev;
+ 	struct qpnp_pon *tmp;
+ 	struct power_supply *batt_psy;
+ 	union power_supply_propval val;
+ 	unsigned long flags;
++	unsigned int trigger_before, trigger_after;
++	u8 chg_trigger_mask = BIT(PON_DC_CHG) | BIT(PON_USB_CHG);
+ 
+ 	if (!pon)
+ 		return -ENODEV;
+@@ -808,6 +811,48 @@
+ 	}
+ 
+ 	/*
++	 * Keep USB/DC insertion as a power-on source after a full shutdown.
++	 * Only touch these two bits; preserve all other PMIC PON sources.
++	 */
++	if (type == PON_POWER_OFF_SHUTDOWN) {
++		pon_rc = regmap_read(pon->regmap, QPNP_PON_TRIGGER_EN(pon),
++				     &trigger_before);
++		if (pon_rc) {
++			dev_err(&pon->pdev->dev,
++				"Unable to read PON trigger register before shutdown, rc=%d\n",
++				pon_rc);
++		} else {
++			pon_rc = qpnp_pon_masked_write(pon,
++					QPNP_PON_TRIGGER_EN(pon),
++					chg_trigger_mask, chg_trigger_mask);
++			if (pon_rc) {
++				dev_err(&pon->pdev->dev,
++					"Unable to enable USB/DC PON triggers, rc=%d\n",
++					pon_rc);
++			} else {
++				pon_rc = regmap_read(pon->regmap,
++						     QPNP_PON_TRIGGER_EN(pon),
++						     &trigger_after);
++				if (pon_rc) {
++					dev_err(&pon->pdev->dev,
++						"Unable to verify USB/DC PON triggers, rc=%d\n",
++						pon_rc);
++				} else {
++					dev_info(&pon->pdev->dev,
++						"Shutdown PON triggers: before=0x%02x after=0x%02x dc=%u usb=%u\n",
++						trigger_before, trigger_after,
++						!!(trigger_after & BIT(PON_DC_CHG)),
++						!!(trigger_after & BIT(PON_USB_CHG)));
++					if ((trigger_after & chg_trigger_mask) !=
++					    chg_trigger_mask)
++						dev_err(&pon->pdev->dev,
++							"USB/DC PON trigger readback mismatch\n");
++				}
++			}
++		}
++	}
++
++	/*
+ 	 * Check if a secondary PON device needs to be configured. If it
+ 	 * is available, configure that also as per the requested power off
+ 	 * type
+--- a/vendor/oplus/kernel/system/project_info/boot_mode.c
++++ b/vendor/oplus/kernel/system/project_info/boot_mode.c
+@@ -5,6 +5,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/delay.h>
++#include <linux/string.h>
+ #include <linux/soc/qcom/smem.h>
+ #include <linux/uaccess.h>
+ #include <linux/sysfs.h>
+@@ -13,6 +14,85 @@
+ 
+ #define MAX_CMD_LENGTH 32
+ 
++#define OPLUS_ANDROIDBOOT_MODE "androidboot.mode="
++#define OPLUS_ANDROIDBOOT_STARTUPMODE "androidboot.startupmode="
++
++/*
++ * A PMIC USB/DC insertion may first select the minimal charger boot mode.
++ * For external-charger starts only, normalize that mode to a regular Android
++ * boot.  Keep RTC, factory, recovery and all other startup reasons unchanged.
++ */
++static bool oplus_external_charger_start(const char *cmdline)
++{
++	const char *p = cmdline;
++
++	while ((p = strstr(p, OPLUS_ANDROIDBOOT_STARTUPMODE))) {
++		const char *value = p + strlen(OPLUS_ANDROIDBOOT_STARTUPMODE);
++
++		if ((p == cmdline || p[-1] == ' ') &&
++		    ((!strncmp(value, "dc_charger", 10) &&
++		      (value[10] == ' ' || value[10] == '\0')) ||
++		     (!strncmp(value, "usb_charger", 11) &&
++		      (value[11] == ' ' || value[11] == '\0')) ||
++		     (!strncmp(value, "pon1", 4) &&
++		      (value[4] == ' ' || value[4] == '\0'))))
++			return true;
++		p = value;
++	}
++
++	return false;
++}
++
++static unsigned int oplus_normalize_charger_mode(char *cmdline)
++{
++	char *p = cmdline;
++	unsigned int count = 0;
++
++	while ((p = strstr(p, OPLUS_ANDROIDBOOT_MODE "charger"))) {
++		char *value = p + strlen(OPLUS_ANDROIDBOOT_MODE);
++
++		if ((p == cmdline || p[-1] == ' ') &&
++		    (value[7] == ' ' || value[7] == '\0')) {
++			/* "normal" is one byte shorter than "charger". */
++			memmove(value + 6, value + 7, strlen(value + 7) + 1);
++			memcpy(value, "normal", 6);
++			count++;
++			p = value + 6;
++		} else {
++			p = value + 7;
++		}
++	}
++
++	return count;
++}
++
++void __init oplus_normalize_external_charger_boot(char *boot_cmdline,
++							 char *saved_cmdline,
++							 char *init_cmdline)
++{
++	unsigned int kernel_count, userspace_count = 0, init_count = 0;
++
++	if (!boot_cmdline ||
++	    !strstr(boot_cmdline, OPLUS_ANDROIDBOOT_MODE "charger") ||
++	    !oplus_external_charger_start(boot_cmdline))
++		return;
++
++	/* boot_command_line feeds OPLUS kernel boot-mode consumers. */
++	kernel_count = oplus_normalize_charger_mode(boot_cmdline);
++
++	/* saved_command_line is exposed to Android init through /proc/cmdline. */
++	if (saved_cmdline)
++		userspace_count = oplus_normalize_charger_mode(saved_cmdline);
++
++	/* static_command_line is consumed by the kernel init argument parser. */
++	if (init_cmdline)
++		init_count = oplus_normalize_charger_mode(init_cmdline);
++
++	if (kernel_count || userspace_count || init_count)
++		pr_notice("OPLUS external charger auto-boot: charger mode normalized to normal (kernel=%u proc=%u init=%u)\n",
++			  kernel_count, userspace_count, init_count);
++}
++
+ static struct kobject *systeminfo_kobj;
+ static int ftm_mode = MSM_BOOT_MODE__NORMAL;
+ 
